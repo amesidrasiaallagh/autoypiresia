@@ -5,10 +5,12 @@ export interface GoogleUser {
 
 export const SCOPES = [
   'https://www.googleapis.com/auth/gmail.send',
+  'https://www.googleapis.com/auth/userinfo.email',
 ];
 
 const DEFAULT_GOOGLE_CLIENT_ID =
   '889941324120-nkflp0m05lromdt04mkq5j2ikenb64n5.apps.googleusercontent.com';
+const GMAIL_HINT_STORAGE_KEY = 'ypiresia_gmail_hint_v1';
 
 interface GoogleTokenResponse {
   access_token?: string;
@@ -18,7 +20,7 @@ interface GoogleTokenResponse {
 }
 
 interface GoogleTokenClient {
-  requestAccessToken: (overrideConfig?: { prompt?: string }) => void;
+  requestAccessToken: (overrideConfig?: { prompt?: string; login_hint?: string }) => void;
 }
 
 declare global {
@@ -42,6 +44,27 @@ declare global {
 // Strictly in-memory token cache (never stored in localStorage/sessionStorage)
 let cachedAccessToken: string | null = null;
 let tokenExpiresAt = 0;
+let cachedUserEmail: string | null = null;
+
+function getSavedGmailHint(): string {
+  try {
+    return (localStorage.getItem(GMAIL_HINT_STORAGE_KEY) || '').trim();
+  } catch {
+    return '';
+  }
+}
+
+function saveGmailHint(email: string): void {
+  try {
+    if (email && email.includes('@')) {
+      localStorage.setItem(GMAIL_HINT_STORAGE_KEY, email.trim());
+    } else {
+      localStorage.removeItem(GMAIL_HINT_STORAGE_KEY);
+    }
+  } catch {
+    // ignore
+  }
+}
 
 function getClientId(): string {
   const envClientId = (import.meta.env.VITE_GOOGLE_CLIENT_ID || '').trim();
@@ -86,7 +109,10 @@ export const initAuth = (
   onAuthFailure?: (user: GoogleUser | null) => void
 ) => {
   if (cachedAccessToken && Date.now() < tokenExpiresAt) {
-    onAuthSuccess?.({ email: 'Λογαριασμός Google' }, cachedAccessToken);
+    onAuthSuccess?.(
+      { email: cachedUserEmail || getSavedGmailHint() || 'Λογαριασμός Google' },
+      cachedAccessToken
+    );
   } else {
     cachedAccessToken = null;
     onAuthFailure?.(null);
@@ -94,13 +120,17 @@ export const initAuth = (
   return () => {};
 };
 
-export const googleSignIn = async (): Promise<{ user: GoogleUser; accessToken: string }> => {
+export const googleSignIn = async (
+  options: { forceSelectAccount?: boolean } = {}
+): Promise<{ user: GoogleUser; accessToken: string }> => {
   await ensureGisLoaded();
 
   const oauth2 = window.google?.accounts?.oauth2;
   if (!oauth2) {
     throw new Error('Η υπηρεσία Google Identity Services δεν είναι διαθέσιμη.');
   }
+
+  const savedHint = options.forceSelectAccount ? '' : getSavedGmailHint();
 
   const accessToken = await new Promise<string>((resolve, reject) => {
     let settled = false;
@@ -136,13 +166,16 @@ export const googleSignIn = async (): Promise<{ user: GoogleUser; accessToken: s
       },
     });
 
-    tokenClient.requestAccessToken({ prompt: '' });
+    if (options.forceSelectAccount || !savedHint) {
+      tokenClient.requestAccessToken({ prompt: 'select_account' });
+    } else {
+      tokenClient.requestAccessToken({ prompt: '', login_hint: savedHint });
+    }
   });
 
   cachedAccessToken = accessToken;
 
-  // Best-effort profile lookup if available; falls back cleanly without extra scopes
-  let user: GoogleUser = { email: 'Συνδεδεμένος λογαριασμός Google' };
+  let user: GoogleUser = { email: savedHint || 'Συνδεδεμένος λογαριασμός Google' };
   try {
     const res = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
       headers: { Authorization: `Bearer ${accessToken}` },
@@ -151,6 +184,8 @@ export const googleSignIn = async (): Promise<{ user: GoogleUser; accessToken: s
       const data = await res.json();
       if (data?.email) {
         user = { email: data.email, name: data.name };
+        cachedUserEmail = data.email;
+        saveGmailHint(data.email);
       }
     }
   } catch {
@@ -168,14 +203,22 @@ export const getAccessToken = (): string | null => {
   return cachedAccessToken;
 };
 
-export const clearAccessToken = (): void => {
+export const getSavedHintEmail = (): string => {
+  return cachedUserEmail || getSavedGmailHint();
+};
+
+export const clearAccessToken = (clearHint = false): void => {
   cachedAccessToken = null;
   tokenExpiresAt = 0;
+  cachedUserEmail = null;
+  if (clearHint) {
+    saveGmailHint('');
+  }
 };
 
 export const logout = async (): Promise<void> => {
   const tokenToRevoke = cachedAccessToken;
-  clearAccessToken();
+  clearAccessToken(true);
   if (tokenToRevoke && window.google?.accounts?.oauth2) {
     await new Promise<void>((resolve) => {
       window.google!.accounts!.oauth2!.revoke(tokenToRevoke, () => resolve());

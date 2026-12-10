@@ -152,12 +152,14 @@ app.post('/api/sheets/csv', async (req: Request, res: Response) => {
       return;
     }
 
-    const csvUrl = `https://docs.google.com/spreadsheets/d/${parsed.spreadsheetId}/export?format=csv&gid=${parsed.gid}`;
+    const csvUrl = `https://docs.google.com/spreadsheets/d/${parsed.spreadsheetId}/export?format=csv&gid=${parsed.gid}&_=${Date.now()}`;
     const response = await fetch(csvUrl, {
       method: 'GET',
       redirect: 'follow',
+      cache: 'no-store',
       headers: {
         Accept: 'text/csv,text/plain;q=0.9,*/*;q=0.8',
+        'Cache-Control': 'no-cache',
       },
     });
 

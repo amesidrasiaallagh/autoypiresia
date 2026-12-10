@@ -85,10 +85,11 @@ export async function fetchGoogleSheetColleaguesDirect(sheetUrl: string): Promis
   }
 
   // gviz endpoint returns CORS-enabled CSV when sheet is shared as "Anyone with the link"
-  const gvizUrl = `https://docs.google.com/spreadsheets/d/${parsed.spreadsheetId}/gviz/tq?tqx=out:csv&gid=${parsed.gid}`;
+  const gvizUrl = `https://docs.google.com/spreadsheets/d/${parsed.spreadsheetId}/gviz/tq?tqx=out:csv&headers=1&gid=${parsed.gid}&_=${Date.now()}`;
   const response = await fetch(gvizUrl, {
     method: 'GET',
     redirect: 'follow',
+    cache: 'no-store',
     headers: { Accept: 'text/csv,text/plain;q=0.9,*/*;q=0.8' },
   });
 

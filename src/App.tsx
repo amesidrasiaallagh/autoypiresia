@@ -8,6 +8,7 @@ import {
   Loader2,
   Pencil,
   Plus,
+  RefreshCw,
   Search,
   Send,
   Upload,
@@ -15,8 +16,10 @@ import {
 import {
   clearAccessToken,
   getAccessToken,
+  getSavedHintEmail,
   googleSignIn,
   initAuth,
+  logout,
 } from './lib/workspaceAuth';
 import { findBestColleagueMatch } from './lib/rosterMatcher';
 import {
@@ -190,6 +193,7 @@ function toMatchedEntry(row: UnifiedRow): MatchedRosterEntry | null {
 
 export default function App() {
   const [accessToken, setAccessToken] = useState<string | null>(null);
+  const [senderEmail, setSenderEmail] = useState<string>(() => getSavedHintEmail());
   const [authError, setAuthError] = useState<string | null>(null);
 
   // Colleagues preloaded from the exact provided CSV + saved inline/live-synced state
@@ -308,8 +312,11 @@ export default function App() {
 
   useEffect(() => {
     const unsubscribe = initAuth(
-      (_authedUser, token) => {
+      (authedUser, token) => {
         setAccessToken(token);
+        if (authedUser?.email && authedUser.email.includes('@')) {
+          setSenderEmail(authedUser.email);
+        }
       },
       () => {
         setAccessToken(null);
@@ -317,6 +324,24 @@ export default function App() {
     );
     return () => unsubscribe();
   }, []);
+
+  const handleSwitchGmailAccount = async () => {
+    setAuthError(null);
+    try {
+      await logout();
+      setAccessToken(null);
+      setSenderEmail('');
+      const result = await googleSignIn({ forceSelectAccount: true });
+      setAccessToken(result.accessToken);
+      if (result.user?.email) {
+        setSenderEmail(result.user.email);
+      }
+    } catch (err: unknown) {
+      setAuthError(
+        err instanceof Error ? err.message : 'Αποτυχία αλλαγής λογαριασμού Gmail.'
+      );
+    }
+  };
 
   const syncFromGoogleSheet = async (
     targetUrl: string,
@@ -406,18 +431,36 @@ export default function App() {
     }
   };
 
-  // Automatic live sync on open and when returning from the Google Sheet tab
+  // Automatic live sync on open, tab switch, window focus, and every 15s while open
   useEffect(() => {
     if (!savedSheetUrl) return;
     void syncFromGoogleSheet(savedSheetUrl, { silent: true, persistOnSuccess: false });
 
-    const handleFocus = () => {
-      if (Date.now() - lastSyncAttemptRef.current > 5000) {
+    const triggerSyncIfDue = () => {
+      if (Date.now() - lastSyncAttemptRef.current > 2500) {
         void syncFromGoogleSheet(savedSheetUrl, { silent: true, persistOnSuccess: false });
       }
     };
-    window.addEventListener('focus', handleFocus);
-    return () => window.removeEventListener('focus', handleFocus);
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        triggerSyncIfDue();
+      }
+    };
+
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        triggerSyncIfDue();
+      }
+    }, 15000);
+
+    window.addEventListener('focus', triggerSyncIfDue);
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      window.clearInterval(intervalId);
+      window.removeEventListener('focus', triggerSyncIfDue);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
   }, [savedSheetUrl]);
 
   const effectiveRoster = useMemo<ParsedRoster>(() => {
@@ -844,6 +887,9 @@ export default function App() {
         const result = await googleSignIn();
         token = result.accessToken;
         setAccessToken(token);
+        if (result.user?.email) {
+          setSenderEmail(result.user.email);
+        }
       } catch (err: unknown) {
         const msg =
           err instanceof Error ? err.message : 'Αποτυχία εξουσιοδότησης Gmail.';
@@ -936,15 +982,39 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
-      {/* Clean Top Bar without Gmail Sign-In Button */}
       <header className="border-b border-slate-200 bg-white">
-        <div className="mx-auto flex h-16 max-w-[1280px] items-center justify-between px-6">
+        <div className="mx-auto flex h-16 max-w-[1280px] items-center justify-between gap-4 px-6">
           <span className="font-display text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0">
             Υπηρεσία Αυτόματα
           </span>
-          <span className="text-xs text-slate-500">
-            {colleagues.length} συνάδελφοι · {withEmailTotal} με email
-          </span>
+          <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500">
+            <span>
+              {colleagues.length} συνάδελφοι · {withEmailTotal} με email
+            </span>
+            <span className="hidden text-slate-300 sm:inline">|</span>
+            {senderEmail ? (
+              <div className="flex items-center gap-2">
+                <span className="font-medium text-slate-700">
+                  Gmail: {senderEmail}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void handleSwitchGmailAccount()}
+                  className="rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                >
+                  Αλλαγή Gmail
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void handleSwitchGmailAccount()}
+                className="rounded border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+              >
+                Επιλογή Gmail
+              </button>
+            )}
+          </div>
         </div>
       </header>
 
@@ -1205,6 +1275,34 @@ export default function App() {
             </div>
 
             <div className="flex flex-wrap items-center gap-2.5">
+              {savedSheetUrl && (
+                <button
+                  type="button"
+                  disabled={isSyncingSheet}
+                  onClick={() =>
+                    void syncFromGoogleSheet(savedSheetUrl, {
+                      silent: false,
+                      persistOnSuccess: false,
+                    })
+                  }
+                  className="inline-flex h-10 items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0"
+                  title="Άμεση ανάγνωση αλλαγών από το Google Sheet"
+                >
+                  <RefreshCw
+                    className={`h-3.5 w-3.5 ${
+                      isSyncingSheet ? 'animate-spin text-blue-800' : 'text-slate-500'
+                    }`}
+                  />
+                  Ανανέωση Φύλλου
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setShowSheetSetup((v) => !v)}
+                className="inline-flex h-10 items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0"
+              >
+                Google Sheet
+              </button>
               <button
                 type="button"
                 disabled={visibleSelectedReadyRows.length === 0 || isSendingEmails || !effectiveRoster}
