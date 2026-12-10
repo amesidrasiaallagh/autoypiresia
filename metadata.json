@@ -1,0 +1,6 @@
+{
+  "name": "Υπηρεσία Αυτόματα — Αυτοματοποιημένη Αποστολή Υπηρεσίας",
+  "description": "Εφαρμογή γραμματείας για σύνδεση με Google Sheets, ανάλυση σκαναρισμένου PDF υπηρεσίας με AI και αυτόματη αποστολή email μέσω Gmail.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
