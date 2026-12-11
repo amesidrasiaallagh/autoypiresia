@@ -60,7 +60,7 @@ interface UnifiedRow {
 const COLLEAGUES_STORAGE_KEY = 'ypiresia_colleagues_v1';
 const LIVE_SHEET_URL_STORAGE_KEY = 'ypiresia_live_sheet_url_v1';
 const TEMPLATE_STORAGE_KEY = 'ypiresia_email_template_v2';
-const PDF_CACHE_STORAGE_KEY = 'ypiresia_pdf_cache_v9';
+const PDF_CACHE_STORAGE_KEY = 'ypiresia_pdf_cache_v10';
 const SHIFT_HOURS_PRESETS = ['05:30-13:00', '13:00-21:00', '21:00-05:30'] as const;
 
 function normalizeGreekUpper(text: string): string {

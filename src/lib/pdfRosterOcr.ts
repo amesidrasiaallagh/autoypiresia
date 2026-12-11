@@ -130,7 +130,8 @@ function inferDutyType(category: string): 'patrol' | 'office' | 'detail' | 'leav
     norm.includes('ΜΕΤΑΚΙΝ') ||
     norm.includes('ΔΙΑΓΡΑΦ') ||
     norm.includes('ΣΕΜΙΝΑΡ') ||
-    norm.includes('ΕΚΠΑΙΔ')
+    norm.includes('ΕΚΠΑΙΔ') ||
+    norm.includes('ΕΞΕΤΑΣ')
   ) {
     return 'detail';
   }
@@ -148,7 +149,7 @@ function inferDutyType(category: string): 'patrol' | 'office' | 'detail' | 'leav
   ) {
     return 'office';
   }
-  return 'patrol';
+  return 'office';
 }
 
 function evalGlobalScript(code: string) {
@@ -382,8 +383,10 @@ function extractJpegs(bytes: Uint8Array) {
 }
 
 async function pdfPagesViaPdfJs(bytes: Uint8Array): Promise<RawPageImage[]> {
+  const wasmUrl = new URL(`${import.meta.env.BASE_URL}pdfjs-wasm/`, window.location.href).href;
   const doc = await pdfjsLib.getDocument({
     data: bytes,
+    wasmUrl,
     useSystemFonts: false,
   }).promise;
 
@@ -1011,6 +1014,206 @@ function readPeriHeaderHours(pg: any, docDate: any, digitT: DigitData): string {
   return bestShift;
 }
 
+function readPeriHeaderDate(pg: any, digitT: DigitData): string {
+  if (!pg?.im || !pg?.an?.lv || !digitT?.t?.length) return '';
+  const { w, g } = pg.im as { w: number; g: Uint8Array };
+  const { paper, ink } = pg.an.lv as { paper: number; ink: number };
+  const faint = Math.min(235, paper - 15);
+  const cols = (pg.lay?.cols || []) as Array<any>;
+  const top = cols.length ? Math.min(...cols.map((c) => c.boxes[0].y0)) : pg.im.h;
+
+  const outLines = ((pg.lay?.outLines || []) as Array<any>)
+    .filter(
+      (L) =>
+        L.y1 < top &&
+        L.x1 - L.x0 > 120 &&
+        L.y1 - L.y0 >= 12 &&
+        L.y1 - L.y0 <= 36
+    )
+    .sort((a, b) => a.y0 - b.y0 || a.x0 - b.x0);
+
+  for (const L of outLines) {
+    const cs = (pg.an.glyphs as Array<any>)
+      .filter(
+        (c) =>
+          c.x0 >= L.x0 - 4 &&
+          c.x1 <= L.x1 + 4 &&
+          (c.y0 + c.y1) / 2 >= L.y0 - 6 &&
+          (c.y0 + c.y1) / 2 <= L.y1 + 6
+      )
+      .sort((a, b) => a.x0 - b.x0);
+
+    const small = cs.filter((c) => c.y1 - c.y0 <= 8 && c.x1 - c.x0 <= 8);
+    const colons: number[] = [];
+    for (let i = 0; i < small.length; i++) {
+      for (let j = i + 1; j < small.length; j++) {
+        const a = small[i];
+        const b = small[j];
+        if (
+          b.y0 > a.y1 &&
+          Math.abs(a.x0 + a.x1 - (b.x0 + b.x1)) / 2 < 5 &&
+          b.y0 - a.y1 < 14
+        ) {
+          colons.push(Math.max(a.x1, b.x1));
+        }
+      }
+    }
+
+    for (const cX of colons) {
+      const hY0 = Math.max(0, L.y0 - 2);
+      const hY1 = Math.min(pg.im.h - 1, L.y1 + 2);
+      const xStart = Math.max(0, cX + 2);
+      const xEnd = Math.min(w, L.x1 + 8);
+      if (xEnd - xStart < 90) continue;
+
+      const colDark: number[] = [];
+      for (let x = xStart; x < xEnd; x++) {
+        let s = 0;
+        for (let y = hY0; y <= hY1; y++) {
+          s += Math.max(0, paper - g[y * w + x]);
+        }
+        colDark.push(s / ((hY1 - hY0 + 1) * Math.max(1, paper - ink)));
+      }
+
+      const boxes: Array<{ x0: number; x1: number; y0: number; y1: number }> = [];
+      let st = -1;
+      for (let x = 0; x <= colDark.length; x++) {
+        const on = x < colDark.length && colDark[x] > 0.06;
+        if (on && st < 0) st = x;
+        if (!on && st >= 0) {
+          const bx0 = xStart + st;
+          const bx1 = xStart + x;
+          if (bx1 - bx0 >= 5) {
+            let y0 = hY1;
+            let y1 = hY0;
+            for (let yy = hY0; yy <= hY1; yy++) {
+              for (let xx = bx0; xx < bx1; xx++) {
+                if (g[yy * w + xx] < faint) {
+                  if (yy < y0) y0 = yy;
+                  if (yy > y1) y1 = yy;
+                }
+              }
+            }
+            if (y1 - y0 >= 11) {
+              boxes.push({ x0: bx0, x1: bx1, y0, y1: y1 + 1 });
+            }
+          }
+          st = -1;
+        }
+      }
+
+      let raw = '';
+      for (const q of boxes) {
+        const qw = q.x1 - q.x0;
+        const qh = q.y1 - q.y0;
+        const img = new Float32Array(digitT.TW * digitT.TH);
+        for (let y = 0; y < digitT.TH; y++) {
+          for (let x = 0; x < digitT.TW; x++) {
+            const sx = Math.min(w - 1, Math.floor(q.x0 + ((x + 0.5) * qw) / digitT.TW));
+            const sy = Math.floor(q.y0 + ((y + 0.5) * qh) / digitT.TH);
+            const v = (paper - g[sy * w + sx]) / Math.max(1, paper - ink);
+            img[y * digitT.TW + x] = Math.max(0, Math.min(1, v));
+          }
+        }
+        const asp = qw / qh;
+        let best: { ch: string; r: number } | null = null;
+        for (const t of digitT.t) {
+          let sab = 0,
+            saa = 0,
+            sbb = 0,
+            sa = 0,
+            sb = 0;
+          const n = img.length;
+          for (let k = 0; k < n; k++) {
+            const a = img[k];
+            const b = t.d[k];
+            sab += a * b;
+            saa += a * a;
+            sbb += b * b;
+            sa += a;
+            sb += b;
+          }
+          const r =
+            (sab - (sa * sb) / n) /
+              Math.sqrt((saa - (sa * sa) / n) * (sbb - (sb * sb) / n) + 1e-9) -
+            0.5 * Math.abs(Math.log(asp / t.aspect));
+          if (!best || r > best.r) best = { ch: t.ch, r };
+        }
+        if (best && best.r >= 0.25) {
+          raw += best.ch;
+        }
+      }
+
+      const m = /(\d{1,2})\/(\d{1,2})\/(20\d{2})/.exec(raw);
+      if (m) {
+        const d = +m[1];
+        const mo = +m[2];
+        const y = +m[3];
+        if (d >= 1 && d <= 31 && mo >= 1 && mo <= 12) {
+          return `${pad2(d)}/${pad2(mo)}/${y}`;
+        }
+      }
+    }
+  }
+  return '';
+}
+
+function cleanCategoryOcrText(raw: string): string {
+  return String(raw || '')
+    .toUpperCase()
+    .replace(/:/g, '')
+    .replace(/1/g, 'Ι')
+    .replace(/0/g, 'Ο')
+    .replace(/([Α-ΩΪΫ])\.(?=[Α-ΩΪΫ])/g, '$1')
+    .replace(/\.+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function resolveFormCategoryName(
+  rawOcr: string,
+  ranked: Array<{ t: string; r: number }> | undefined,
+  F: any,
+  E: any
+): string {
+  const cleaned = cleanCategoryOcrText(rawOcr);
+  const candidates: string[] = Array.isArray(F?.TITLES) ? F.TITLES : [];
+  const normKey = (s: string) =>
+    surnameKey(s)
+      .replace(/[^A-ZΑ-Ω0-9]/g, '')
+      .trim();
+
+  const ocrFlat = normKey(cleaned);
+  if (ocrFlat.length >= 4 && candidates.length) {
+    let bestTitle = '';
+    let bestScore = Infinity;
+    for (const cand of candidates) {
+      const cFlat = normKey(cand);
+      if (!cFlat) continue;
+      const dist = E.lev(ocrFlat, cFlat) as number;
+      const maxLen = Math.max(ocrFlat.length, cFlat.length);
+      if (dist <= Math.max(2, Math.floor(maxLen * 0.3))) {
+        const score = dist / maxLen;
+        if (score < bestScore) {
+          bestScore = score;
+          bestTitle = cand;
+        }
+      }
+    }
+    if (bestTitle) return bestTitle;
+  }
+
+  if (ranked && ranked.length) {
+    const top = ranked[0];
+    const second = ranked[1];
+    if (top && top.r >= 0.72 && (!second || top.r - second.r >= 0.05)) {
+      return top.t;
+    }
+  }
+
+  return cleaned;
+}
+
 export async function parseRosterPdfWithOcr(
   blob: Blob,
   colleagues: SheetColleague[],
@@ -1060,7 +1263,9 @@ export async function parseRosterPdfWithOcr(
   const pool = new OcrWorkerPool(assets);
   const allAssignments: RosterAssignment[] = [];
   let detectedDate = '';
+  let detectedDateFromForm = false;
   let detectedHours = '';
+  let detectedHoursFromForm = false;
   let detectedDepartment = "Δ/ΝΣΗ ΑΜΕΣΗΣ ΔΡΑΣΗΣ ΑΤΤΙΚΗΣ";
   let detectedServiceTitle = 'ΥΠΗΡΕΣΙΑ - ΑΛΛΑΓΗ ΠΕΡΙΠΟΛΙΚΩΝ';
   let totalPatrolStaff: number | null = null;
@@ -1180,8 +1385,18 @@ export async function parseRosterPdfWithOcr(
         );
 
         const doc = E.buildDoc(pg, workerJobs, rosterKeys, assets.tplAll);
-        if (doc.date && !detectedDate) {
-          detectedDate = `${pad2(doc.date.d)}/${pad2(doc.date.m)}/${doc.date.y}`;
+        if (!detectedDate) {
+          let periDigitDate = '';
+          try {
+            periDigitDate = readPeriHeaderDate(pg, assets.digitT);
+          } catch {
+            // ignore
+          }
+          if (periDigitDate) {
+            detectedDate = periDigitDate;
+          } else if (doc.date) {
+            detectedDate = `${pad2(doc.date.d)}/${pad2(doc.date.m)}/${doc.date.y}`;
+          }
         }
         if (doc.hours && !detectedHours) {
           detectedHours = doc.hours;
@@ -1368,18 +1583,20 @@ export async function parseRosterPdfWithOcr(
           workerJobs.slice(0, nTitles)
         ) as Array<{
           name: string | null;
-          bands: Array<{ band: any }>;
+          bands: Array<{ band: any; dec?: any }>;
           entries: Array<{ line: any }>;
         }>;
 
         const dateRes = R.dateOf(pg, assets.tplD, assets.digitT);
-        if (dateRes && dateRes.d && !detectedDate) {
+        if (dateRes && dateRes.d && (!detectedDate || !detectedDateFromForm)) {
           detectedDate = `${pad2(dateRes.d)}/${pad2(dateRes.m)}/${dateRes.y}`;
+          detectedDateFromForm = true;
         }
         try {
           const hrsRes = F.readHours(pg, dateRes, assets.digitT);
-          if (hrsRes && hrsRes.ok && !detectedHours) {
+          if (hrsRes && hrsRes.ok && (!detectedHours || !detectedHoursFromForm)) {
             detectedHours = `${hrsRes.from}-${hrsRes.to}`;
+            detectedHoursFromForm = true;
           }
         } catch {
           // ignore hours error
@@ -1391,15 +1608,11 @@ export async function parseRosterPdfWithOcr(
           if (!categoryName && cat.bands && cat.bands[0]?.band && titleTpls.length) {
             try {
               const rt = F.readTitle(pg, cat.bands[0].band, titleTpls);
-              if (rt && rt.glyphs?.length) {
-                categoryName = E.toText(rt.glyphs)
-                  .trim()
-                  .split(/\s+/)
-                  .map((w: string) =>
-                    /[Α-ΩΪΫ]/.test(w) ? w.replace(/1/g, 'Ι').replace(/0/g, 'Ο') : w
-                  )
-                  .join(' ');
-              }
+              const rawOcrText = rt && rt.glyphs?.length ? E.toText(rt.glyphs) : '';
+              const titleJob = cat.bands[0]?.band
+                ? workerJobs.slice(0, nTitles).find((j) => j.band === cat.bands[0].band)
+                : undefined;
+              categoryName = resolveFormCategoryName(rawOcrText, titleJob?.ranked, F, E);
             } catch {
               // ignore
             }
