@@ -390,7 +390,11 @@ async function pdfPagesViaPdfJs(bytes: Uint8Array): Promise<RawPageImage[]> {
   const out: RawPageImage[] = [];
   for (let i = 1; i <= doc.numPages; i++) {
     const page = await doc.getPage(i);
-    const vp = page.getViewport({ scale: 200 / 72 });
+    const vp1 = page.getViewport({ scale: 1 });
+    const longSide1 = Math.max(vp1.width, vp1.height);
+    const targetLong = Math.max(2200, Math.min(2600, Math.round(longSide1 * (200 / 72))));
+    const renderScale = longSide1 > 0 ? targetLong / longSide1 : 200 / 72;
+    const vp = page.getViewport({ scale: renderScale });
     const c = document.createElement('canvas');
     c.width = Math.round(vp.width);
     c.height = Math.round(vp.height);
@@ -747,8 +751,9 @@ function quickScorePeri(
   if (!pg.lay.cols.length || pg.lay.cols.length > 4) {
     return { sc: Infinity, hasPeriSignals: false };
   }
-  const lines = pg.lay.cols[0].lines.slice(1, 8);
-  if (lines.length < 3) {
+  const allColLines = pg.lay.cols.flatMap((c: any) => c.lines || []);
+  const lines = allColLines.slice(1, 14);
+  if (lines.length < 2) {
     return { sc: Infinity, hasPeriSignals: false };
   }
   const rel: number[] = [];
@@ -760,7 +765,7 @@ function quickScorePeri(
     if (
       /^(ΟΔ|ΣΥ|ΤΡ)[-–]/.test(text) ||
       /Ε\.?Α\.?\s*\d{3,6}/.test(text) ||
-      /ΤΟΜΕΑΣ|ΑΚΙΝΗΤΟ|Δ\/ΝΣΗ|ΕΠΟΠΤΗ|ΠΡΟΣΑΓΩΓ|ΣΥΝΟΔΕΙΑ|ΠΥΡΑΣΦΑΛ/.test(text)
+      /ΤΟΜΕΑΣ|ΑΚΙΝΗΤ|Δ\/ΝΣΗ|ΕΠΟΠΤΗ|ΠΡΟΣΑΓΩΓ|ΣΥΝΟΔΕΙΑ|ΠΥΡΑΣΦΑΛ|ΥΠΗΡΕΣ|ΚΕΝΤΡΟ/.test(text)
     ) {
       periMarkers++;
     }
@@ -768,7 +773,7 @@ function quickScorePeri(
       rel.push(g.cost / (g.e2 + g.t2 + 1e-6));
     }
   }
-  if (rel.length < 20) return { sc: Infinity, hasPeriSignals: false };
+  if (rel.length < 10) return { sc: Infinity, hasPeriSignals: false };
   return { sc: E.median(rel), hasPeriSignals: periMarkers >= 1 };
 }
 
@@ -1061,6 +1066,8 @@ export async function parseRosterPdfWithOcr(
   let totalPatrolStaff: number | null = null;
   let totalStations: number | null = null;
   let rowCounter = 0;
+  let recognizedPages = 0;
+  const unrecognizedPages: number[] = [];
 
   try {
     for (let idx = 0; idx < pageImages.length; idx++) {
@@ -1122,13 +1129,29 @@ export async function parseRosterPdfWithOcr(
         }
       }
 
-      const usePeri =
+      const usePeri = Boolean(
         bestPeri &&
-        bestPeri.sc < 0.2 &&
-        (bestPeri.hasPeriSignals || !bestForm || bestForm.sc < 0.45);
-      const useForm = !usePeri && bestForm && bestForm.sc >= 0.4;
+          ((bestPeri.sc < 0.25 && (bestPeri.hasPeriSignals || !bestForm || bestForm.sc < 0.45)) ||
+            (bestPeri.hasPeriSignals && bestPeri.sc < 0.36 && (!bestForm || bestForm.sc < 0.55)))
+      );
+      const useForm = Boolean(!usePeri && bestForm && bestForm.sc >= 0.2);
 
-      if (usePeri && bestPeri) {
+      const fallbackPeri =
+        !usePeri &&
+        !useForm &&
+        bestPeri &&
+        bestPeri.pg?.lay?.cols?.length > 0 &&
+        bestPeri.pg.lay.cols.length <= 4 &&
+        (bestPeri.hasPeriSignals || !bestForm?.pg?.lay?.cols?.length);
+      const fallbackForm =
+        !usePeri &&
+        !useForm &&
+        !fallbackPeri &&
+        bestForm &&
+        bestForm.pg?.lay?.cols?.length > 0;
+
+      if ((usePeri || fallbackPeri) && bestPeri) {
+        recognizedPages++;
         const pg = bestPeri.pg;
         const rawJobs = E.jobs(pg) as Array<any>;
         const workerJobs: WorkerJob[] = rawJobs.map((j) => ({
@@ -1287,7 +1310,8 @@ export async function parseRosterPdfWithOcr(
             }
           }
         });
-      } else if (useForm && bestForm) {
+      } else if ((useForm || fallbackForm) && bestForm) {
+        recognizedPages++;
         const pg = bestForm.pg;
         const st = F.structure(pg);
         const workerJobs: WorkerJob[] = [];
@@ -1443,10 +1467,14 @@ export async function parseRosterPdfWithOcr(
           }
         }
       } else {
-        throw new Error(
-          `Δεν αναγνωρίστηκε το έντυπο υπηρεσίας στη σελίδα ${idx + 1}. Βεβαιωθείτε ότι η σάρωση είναι καθαρή (Α4, 200 dpi ή περισσότερο).`
-        );
+        unrecognizedPages.push(idx + 1);
       }
+    }
+
+    if (recognizedPages === 0 && unrecognizedPages.length > 0) {
+      throw new Error(
+        `Δεν αναγνωρίστηκε το έντυπο υπηρεσίας στη σελίδα ${unrecognizedPages[0]}. Βεβαιωθείτε ότι η σάρωση είναι καθαρή (Α4, 200 dpi ή περισσότερο).`
+      );
     }
   } finally {
     pool.dispose();

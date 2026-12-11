@@ -13,7 +13,7 @@
     if (!pg.lay.cols.length) return 0;
     const st = F.structure(pg);
     const lines = [].concat(...st.map(c => c.items.filter(i => i.type === 'entry'))).slice(0, 6);
-    if (lines.length < 3) return 0;
+    if (!lines.length) return 0;
     let ok = 0;
     for (const it of lines) { const gl = E.readLine(E.lineImage(pg.im, pg.an, it.line, pg.slope), tplR); const p = F.parseEntry(gl); if (p.rankKnown) ok++; }
     return ok / lines.length;

@@ -175,7 +175,9 @@
       const k = comps[c], cw = k.x1 - k.x0, ch = k.y1 - k.y0;
       if (cw <= FRAME_W && ch <= FRAME_H) continue;
       k.frame = true;
-      const pageBorder = cw > w * 0.93 || ch > h * 0.93;      // σκιά/περίγραμμα άκρης σάρωσης, όχι κουτί του εντύπου
+      const pageBorder =
+        (cw > w * 0.97 && ch > h * 0.97) ||
+        ((k.x0 <= 4 || k.x1 >= w - 4) && cw > w * 0.96 && ch > h * 0.92); // σκιά/περίγραμμα άκρης σάρωσης, όχι κουτί του εντύπου
       if (cw > w * 0.15 && ch > 50 && !pageBorder) boxes.push({ x0: k.x0, y0: k.y0, x1: k.x1, y1: k.y1 });
       else if (!pageBorder && cw <= w * 0.15 && ch > h * 0.08 && cw < 40 && k.x0 > 18 && k.x1 < w - 18) vLines.push(k);
       // οριζόντιες διαδρομές
@@ -260,6 +262,13 @@
     for (const b of boxes) {
       if (keep.some(k => b.x0 >= k.x0 - 3 && b.x1 <= k.x1 + 3 && b.y0 >= k.y0 - 3 && b.y1 <= k.y1 + 3)) continue;
       keep.push(b);
+    }
+    if (!keep.length && !thrOverride && lv.paper > lv.ink + 24) {
+      const softThr = Math.min(lv.paper - 16, Math.round(lv.ink + (lv.paper - lv.ink) * 0.72));
+      if (softThr > lv.thr) {
+        const retry = E.analyze(im, softThr);
+        if (retry.boxes.length > 0) return retry;
+      }
     }
     return { lv, bin, text, lab: r2.lab, glyphs, boxes: keep, kill };
   };
