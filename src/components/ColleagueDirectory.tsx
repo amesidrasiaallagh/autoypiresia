@@ -21,23 +21,28 @@ export const ColleagueDirectory: React.FC<ColleagueDirectoryProps> = ({
   const [filter, setFilter] = useState<'all' | 'with_email' | 'no_email'>('all');
   const [editingRow, setEditingRow] = useState<SheetColleague | null>(null);
 
+  const hasAnyEmail = (c: SheetColleague) =>
+    Boolean((c.email && c.email.includes('@')) || (c.secondaryEmail && c.secondaryEmail.includes('@')));
+
   const filtered = useMemo(() => {
     const q = search.trim().toUpperCase();
     return colleagues.filter((c) => {
-      if (filter === 'with_email' && !c.email) return false;
-      if (filter === 'no_email' && c.email) return false;
+      const hasMail = hasAnyEmail(c);
+      if (filter === 'with_email' && !hasMail) return false;
+      if (filter === 'no_email' && hasMail) return false;
       if (!q) return true;
       return (
         c.lastName.toUpperCase().includes(q) ||
         c.firstName.toUpperCase().includes(q) ||
         c.rank.toUpperCase().includes(q) ||
-        c.email.toUpperCase().includes(q)
+        c.email.toUpperCase().includes(q) ||
+        (c.secondaryEmail || '').toUpperCase().includes(q)
       );
     });
   }, [colleagues, filter, search]);
 
   const withEmailCount = useMemo(
-    () => colleagues.filter((c) => c.email && c.email.includes('@')).length,
+    () => colleagues.filter((c) => hasAnyEmail(c)).length,
     [colleagues]
   );
 
@@ -134,7 +139,7 @@ export const ColleagueDirectory: React.FC<ColleagueDirectoryProps> = ({
                 <th className="px-4 py-2.5">Βαθμός</th>
                 <th className="px-4 py-2.5">Επώνυμο</th>
                 <th className="px-4 py-2.5">Όνομα</th>
-                <th className="px-4 py-2.5">Email</th>
+                <th className="px-4 py-2.5">Email (1ο / 2ο)</th>
                 <th className="px-4 py-2.5">Κείμενο Φύλλου</th>
                 <th className="px-4 py-2.5 text-right">Ενέργεια</th>
               </tr>
@@ -159,20 +164,42 @@ export const ColleagueDirectory: React.FC<ColleagueDirectoryProps> = ({
                     <td className="px-4 py-2 text-xs text-slate-800">{colleague.firstName}</td>
                     <td className="px-4 py-2 text-xs">
                       {isEditing ? (
-                        <input
-                          type="email"
-                          value={editingRow.email}
-                          onChange={(e) =>
-                            setEditingRow({ ...editingRow, email: e.target.value })
-                          }
-                          placeholder="name@example.com"
-                          className="h-8 w-56 rounded border border-blue-700 bg-white px-2 font-mono text-xs text-slate-900 focus:outline-none"
-                        />
-                      ) : colleague.email ? (
-                        <span className="inline-flex items-center gap-1.5 font-mono text-emerald-700">
-                          <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-                          {colleague.email}
-                        </span>
+                        <div className="space-y-1">
+                          <input
+                            type="email"
+                            value={editingRow.email}
+                            onChange={(e) =>
+                              setEditingRow({ ...editingRow, email: e.target.value })
+                            }
+                            placeholder="EMAIL 1ο"
+                            className="h-8 w-56 rounded border border-blue-700 bg-white px-2 font-mono text-xs text-slate-900 focus:outline-none"
+                          />
+                          <input
+                            type="email"
+                            value={editingRow.secondaryEmail || ''}
+                            onChange={(e) =>
+                              setEditingRow({ ...editingRow, secondaryEmail: e.target.value })
+                            }
+                            placeholder="EMAIL 2ο"
+                            className="h-8 w-56 rounded border border-blue-700 bg-white px-2 font-mono text-xs text-slate-900 focus:outline-none"
+                          />
+                        </div>
+                      ) : hasAnyEmail(colleague) ? (
+                        <div className="space-y-0.5 font-mono text-emerald-700">
+                          {colleague.email && (
+                            <div className="inline-flex items-center gap-1.5">
+                              <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                              {colleague.email}
+                            </div>
+                          )}
+                          {colleague.secondaryEmail && (
+                            <div className="flex items-center gap-1.5 text-slate-700">
+                              <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-700" />
+                              <span>{colleague.secondaryEmail}</span>
+                              <span className="font-sans text-[10px] text-slate-400">(2ο)</span>
+                            </div>
+                          )}
+                        </div>
                       ) : (
                         <span className="inline-flex items-center gap-1.5 text-amber-700">
                           <AlertCircle className="h-3.5 w-3.5 shrink-0" />

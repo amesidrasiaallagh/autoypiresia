@@ -1,6 +1,6 @@
 import { SheetColleague } from '../types';
 
-export const DEFAULT_SPREADSHEET_ID = '1DFnSLos0rCEHqeQZ8q9x__th1pv1MBfAAZr7_9rDGPI';
+export const DEFAULT_SPREADSHEET_ID = '1DFnSLos0rCEHqeQZ8q9x__th1pv1MBFAAZr7_9rDGPI';
 
 export function extractSpreadsheetId(input: string): string {
   const trimmed = input.trim();

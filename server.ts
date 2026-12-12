@@ -215,7 +215,8 @@ app.post('/api/sheets/csv', async (req: Request, res: Response) => {
     let lastNameIdx = 1;
     let firstNameIdx = 2;
     let emailIdx = 3;
-    let customTextIdx = 4;
+    let secondaryEmailIdx = 4;
+    let customTextIdx = -1;
 
     if (hasHeader) {
       const findCol = (keywords: string[], fallback: number) => {
@@ -225,8 +226,30 @@ app.post('/api/sheets/csv', async (req: Request, res: Response) => {
       rankIdx = findCol(['ΒΑΘΜ'], 0);
       lastNameIdx = findCol(['ΕΠΩΝΥΜ', 'ΕΠΙΘΕΤ'], 1);
       firstNameIdx = findCol(['ΟΝΟΜ'], 2);
-      emailIdx = findCol(['EMAIL', 'MAIL'], 3);
-      customTextIdx = findCol(['ΚΕΙΜΕΝ', 'ΣΗΜΕΙΩΣ'], 4);
+
+      const emailCols = firstRowNorm
+        .map((h, i) => (h.includes('EMAIL') || h.includes('MAIL') ? i : -1))
+        .filter((i) => i >= 0);
+
+      if (emailCols.length > 0) {
+        const primaryMatch = emailCols.find((i) => firstRowNorm[i].includes('1'));
+        emailIdx = primaryMatch !== undefined ? primaryMatch : emailCols[0];
+        const secondaryMatch = emailCols.find(
+          (i) => i !== emailIdx && (firstRowNorm[i].includes('2') || firstRowNorm[i].includes('ΔΕΥΤ'))
+        );
+        const otherEmailCol = emailCols.find((i) => i !== emailIdx);
+        secondaryEmailIdx =
+          secondaryMatch !== undefined
+            ? secondaryMatch
+            : otherEmailCol !== undefined
+            ? otherEmailCol
+            : -1;
+      } else {
+        emailIdx = 3;
+        secondaryEmailIdx = -1;
+      }
+
+      customTextIdx = findCol(['ΚΕΙΜΕΝ', 'ΣΗΜΕΙΩΣ'], -1);
     }
 
     const startRow = hasHeader ? 1 : 0;
@@ -238,7 +261,18 @@ app.post('/api/sheets/csv', async (req: Request, res: Response) => {
       const lastName = (row[lastNameIdx] || '').trim();
       const firstName = (row[firstNameIdx] || '').trim();
       const email = (row[emailIdx] || '').trim();
-      const customText = (row[customTextIdx] || '').trim();
+      const rawCol4 = secondaryEmailIdx >= 0 ? (row[secondaryEmailIdx] || '').trim() : '';
+      const secondaryEmail = hasHeader
+        ? rawCol4
+        : rawCol4.includes('@')
+        ? rawCol4
+        : '';
+      const customText =
+        customTextIdx >= 0
+          ? (row[customTextIdx] || '').trim()
+          : !hasHeader && !rawCol4.includes('@')
+          ? rawCol4
+          : '';
 
       if (!lastName && !firstName) continue;
 
@@ -248,6 +282,7 @@ app.post('/api/sheets/csv', async (req: Request, res: Response) => {
         lastName,
         firstName,
         email,
+        secondaryEmail: secondaryEmail || undefined,
         customText,
       });
     }

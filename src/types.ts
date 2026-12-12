@@ -3,7 +3,8 @@ export interface SheetColleague {
   rank: string; // Βαθμός
   lastName: string; // Επώνυμο
   firstName: string; // Όνομα
-  email: string; // EMAIL
+  email: string; // EMAIL 1ο
+  secondaryEmail?: string; // EMAIL 2ο
   customText: string; // ΚΕΙΜΕΝΟ
 }
 

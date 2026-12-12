@@ -8,6 +8,9 @@ interface EmailPreviewModalProps {
   roster: ParsedRoster | null;
   template: EmailTemplateConfig;
   canSend: boolean;
+  usePrimaryEmail?: boolean;
+  useSecondaryEmail?: boolean;
+  onToggleEmailSlot?: (slot: 'primary' | 'secondary') => void;
   onClose: () => void;
   onSendSingle: (entry: MatchedRosterEntry) => void;
   onSaveCustomText?: (
@@ -22,6 +25,9 @@ export const EmailPreviewModal: React.FC<EmailPreviewModalProps> = ({
   roster,
   template,
   canSend,
+  usePrimaryEmail = true,
+  useSecondaryEmail = true,
+  onToggleEmailSlot,
   onClose,
   onSendSingle,
   onSaveCustomText,
@@ -40,7 +46,32 @@ export const EmailPreviewModal: React.FC<EmailPreviewModalProps> = ({
 
   if (!entry || !roster) return null;
 
-  const recipientEmail = entry.colleague?.email || 'Δεν έχει καταχωρηθεί email';
+  const primaryEmail =
+    entry.colleague?.email && entry.colleague.email.includes('@')
+      ? entry.colleague.email.trim()
+      : '';
+  const secondaryEmail =
+    entry.colleague?.secondaryEmail && entry.colleague.secondaryEmail.includes('@')
+      ? entry.colleague.secondaryEmail.trim()
+      : '';
+
+  const activeRecipients: string[] = [];
+  if (primaryEmail && usePrimaryEmail) activeRecipients.push(primaryEmail);
+  if (
+    secondaryEmail &&
+    useSecondaryEmail &&
+    !activeRecipients.some((e) => e.toLowerCase() === secondaryEmail.toLowerCase())
+  ) {
+    activeRecipients.push(secondaryEmail);
+  }
+
+  const hasBothEmails = Boolean(primaryEmail && secondaryEmail);
+  const recipientEmailText =
+    activeRecipients.length > 0
+      ? activeRecipients.join(', ')
+      : primaryEmail || secondaryEmail
+      ? 'Δεν έχει επιλεγεί email παραλήπτη'
+      : 'Δεν έχει καταχωρηθεί email';
   const hasSavedOverride = Boolean(
     entry.assignment.customSubject || entry.assignment.customBody
   );
@@ -105,7 +136,36 @@ export const EmailPreviewModal: React.FC<EmailPreviewModalProps> = ({
           <div className="space-y-2.5 border-b border-slate-200 pb-4 text-sm">
             <div className="flex items-baseline gap-3">
               <span className="w-24 shrink-0 text-xs font-medium text-slate-500">Προς:</span>
-              <span className="font-mono text-xs text-slate-900">{recipientEmail}</span>
+              {hasBothEmails && onToggleEmailSlot ? (
+                <div className="flex flex-wrap items-center gap-3">
+                  <label className="inline-flex cursor-pointer items-center gap-1.5 font-mono text-xs text-slate-900">
+                    <input
+                      type="checkbox"
+                      checked={usePrimaryEmail}
+                      onChange={() => onToggleEmailSlot('primary')}
+                      className="h-3.5 w-3.5 rounded border-slate-300 text-blue-800 focus:ring-blue-800"
+                    />
+                    <span className={!usePrimaryEmail ? 'text-slate-400 line-through' : ''}>
+                      {primaryEmail}
+                    </span>
+                    <span className="font-sans text-[10px] text-slate-500">(1ο)</span>
+                  </label>
+                  <label className="inline-flex cursor-pointer items-center gap-1.5 font-mono text-xs text-slate-900">
+                    <input
+                      type="checkbox"
+                      checked={useSecondaryEmail}
+                      onChange={() => onToggleEmailSlot('secondary')}
+                      className="h-3.5 w-3.5 rounded border-slate-300 text-blue-800 focus:ring-blue-800"
+                    />
+                    <span className={!useSecondaryEmail ? 'text-slate-400 line-through' : ''}>
+                      {secondaryEmail}
+                    </span>
+                    <span className="font-sans text-[10px] text-slate-500">(2ο)</span>
+                  </label>
+                </div>
+              ) : (
+                <span className="font-mono text-xs text-slate-900">{recipientEmailText}</span>
+              )}
             </div>
             <div className="flex items-center gap-3">
               <label
@@ -193,7 +253,7 @@ export const EmailPreviewModal: React.FC<EmailPreviewModalProps> = ({
             >
               Κλείσιμο
             </button>
-            {entry.colleague?.email && (
+            {activeRecipients.length > 0 && (
               <button
                 type="button"
                 disabled={!canSend}

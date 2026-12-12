@@ -47,18 +47,55 @@ const LIST_FILTER_LABELS: Record<ListFilter, string> = {
   not_found: 'Δεν βρέθηκαν',
 };
 
+type EmailTargetMode = 'both' | 'primary' | 'secondary';
+
 interface UnifiedRow {
   rowKey: string;
   colleague: SheetColleague | null;
   assignment: RosterAssignment | null;
   matchStatus: 'matched_with_email' | 'matched_no_email' | 'sheet_only' | 'pdf_only';
   selected: boolean;
+  usePrimaryEmail: boolean;
+  useSecondaryEmail: boolean;
   sendStatus: 'idle' | 'sending' | 'sent' | 'error';
   sendError?: string;
 }
 
+function isValidEmailAddress(email?: string | null): email is string {
+  return Boolean(email && email.trim().includes('@'));
+}
+
+function getRowAvailableEmails(colleague: SheetColleague | null): {
+  primary: string;
+  secondary: string;
+} {
+  const primary = isValidEmailAddress(colleague?.email) ? colleague!.email.trim() : '';
+  const secondary = isValidEmailAddress(colleague?.secondaryEmail)
+    ? colleague!.secondaryEmail!.trim()
+    : '';
+  return { primary, secondary };
+}
+
+function getRowTargetEmails(
+  row: Pick<UnifiedRow, 'colleague' | 'usePrimaryEmail' | 'useSecondaryEmail'>
+): string[] {
+  const { primary, secondary } = getRowAvailableEmails(row.colleague);
+  const targets: string[] = [];
+  if (primary && row.usePrimaryEmail) targets.push(primary);
+  if (
+    secondary &&
+    row.useSecondaryEmail &&
+    !targets.some((e) => e.toLowerCase() === secondary.toLowerCase())
+  ) {
+    targets.push(secondary);
+  }
+  return targets;
+}
+
 const COLLEAGUES_STORAGE_KEY = 'ypiresia_colleagues_v1';
 const LIVE_SHEET_URL_STORAGE_KEY = 'ypiresia_live_sheet_url_v1';
+const DEFAULT_LIVE_SHEET_URL =
+  'https://docs.google.com/spreadsheets/d/1DFnSLos0rCEHqeQZ8q9x__th1pv1MBFAAZr7_9rDGPI/edit?gid=0#gid=0';
 const TEMPLATE_STORAGE_KEY = 'ypiresia_email_template_v2';
 const PDF_CACHE_STORAGE_KEY = 'ypiresia_pdf_cache_v10';
 const SHIFT_HOURS_PRESETS = ['05:30-13:00', '13:00-21:00', '21:00-05:30'] as const;
@@ -206,28 +243,22 @@ export default function App() {
     return DEFAULT_COLLEAGUES;
   });
 
-  // Live Google Sheets CSV sync (one-time saved link in localStorage)
+  // Live Google Sheets CSV sync (preconfigured to user sheet, overridable in localStorage)
   const [savedSheetUrl, setSavedSheetUrl] = useState<string>(() => {
     try {
-      return localStorage.getItem(LIVE_SHEET_URL_STORAGE_KEY) || '';
+      return localStorage.getItem(LIVE_SHEET_URL_STORAGE_KEY) || DEFAULT_LIVE_SHEET_URL;
     } catch {
-      return '';
+      return DEFAULT_LIVE_SHEET_URL;
     }
   });
   const [sheetUrlInput, setSheetUrlInput] = useState<string>(() => {
     try {
-      return localStorage.getItem(LIVE_SHEET_URL_STORAGE_KEY) || '';
+      return localStorage.getItem(LIVE_SHEET_URL_STORAGE_KEY) || DEFAULT_LIVE_SHEET_URL;
     } catch {
-      return '';
+      return DEFAULT_LIVE_SHEET_URL;
     }
   });
-  const [showSheetSetup, setShowSheetSetup] = useState<boolean>(() => {
-    try {
-      return !localStorage.getItem(LIVE_SHEET_URL_STORAGE_KEY);
-    } catch {
-      return true;
-    }
-  });
+  const [showSheetSetup, setShowSheetSetup] = useState<boolean>(false);
   const [isSyncingSheet, setIsSyncingSheet] = useState<boolean>(false);
   const [sheetError, setSheetError] = useState<string | null>(null);
   const [lastSyncedTime, setLastSyncedTime] = useState<string>('');
@@ -253,6 +284,7 @@ export default function App() {
 
   // Unified Colleague List state
   const [rows, setRows] = useState<UnifiedRow[]>([]);
+  const [emailTargetMode, setEmailTargetMode] = useState<EmailTargetMode>('both');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [listFilter, setListFilter] = useState<ListFilter>('all');
   const [editingRowKey, setEditingRowKey] = useState<string | null>(null);
@@ -472,16 +504,31 @@ export default function App() {
 
       for (const colleague of colleagues) {
         const assignment = matchedAssignmentBySheetRow.get(colleague.rowIndex) || null;
-        const hasEmail = Boolean(colleague.email && colleague.email.includes('@'));
+        const { primary, secondary } = getRowAvailableEmails(colleague);
         const rowKey = `sheet-${colleague.rowIndex}`;
         const prevRow = prevStateMap.get(rowKey);
 
+        const prevPrimary = prevRow?.colleague?.email?.trim() || '';
+        const prevSecondary = prevRow?.colleague?.secondaryEmail?.trim() || '';
+
+        const usePrimaryEmail =
+          prevRow && prevPrimary === primary
+            ? prevRow.usePrimaryEmail
+            : emailTargetMode !== 'secondary' && Boolean(primary);
+        const useSecondaryEmail =
+          prevRow && prevSecondary === secondary
+            ? prevRow.useSecondaryEmail
+            : emailTargetMode !== 'primary' && Boolean(secondary);
+
+        const hasTargetEmail =
+          getRowTargetEmails({ colleague, usePrimaryEmail, useSecondaryEmail }).length > 0;
+
         let matchStatus: UnifiedRow['matchStatus'] = 'sheet_only';
         if (assignment) {
-          matchStatus = hasEmail ? 'matched_with_email' : 'matched_no_email';
+          matchStatus = hasTargetEmail ? 'matched_with_email' : 'matched_no_email';
         }
 
-        const autoSelected = Boolean(assignment && hasEmail);
+        const autoSelected = Boolean(assignment && hasTargetEmail);
         nextRows.push({
           rowKey,
           colleague,
@@ -490,16 +537,20 @@ export default function App() {
           selected:
             prevRow && prevRow.sendStatus === 'sent'
               ? false
-              : prevRow && prevRow.assignment?.id === assignment?.id
+              : !hasTargetEmail
+              ? false
+              : prevRow && prevRow.assignment?.id === assignment?.id && prevRow.matchStatus === 'matched_with_email'
               ? prevRow.selected
               : autoSelected,
+          usePrimaryEmail,
+          useSecondaryEmail,
           sendStatus: prevRow?.sendStatus === 'sent' ? 'sent' : 'idle',
         });
       }
 
       return nextRows;
     });
-  }, [colleagues, parsedRoster]);
+  }, [colleagues, parsedRoster, emailTargetMode]);
 
   const cancelPdfParsing = () => {
     if (parseAbortRef.current) {
@@ -634,10 +685,82 @@ export default function App() {
   const toggleRowSelection = (rowKey: string) => {
     setRows((prev) =>
       prev.map((r) =>
-        r.rowKey === rowKey && r.assignment && r.colleague?.email
+        r.rowKey === rowKey && r.assignment && getRowTargetEmails(r).length > 0
           ? { ...r, selected: !r.selected }
           : r
       )
+    );
+  };
+
+  const toggleRowEmailSlot = (rowKey: string, slot: 'primary' | 'secondary') => {
+    setRows((prev) =>
+      prev.map((r) => {
+        if (r.rowKey !== rowKey) return r;
+        const { primary, secondary } = getRowAvailableEmails(r.colleague);
+        const nextUsePrimary =
+          slot === 'primary' ? Boolean(primary) && !r.usePrimaryEmail : r.usePrimaryEmail;
+        const nextUseSecondary =
+          slot === 'secondary' ? Boolean(secondary) && !r.useSecondaryEmail : r.useSecondaryEmail;
+        const hasTarget =
+          getRowTargetEmails({
+            colleague: r.colleague,
+            usePrimaryEmail: nextUsePrimary,
+            useSecondaryEmail: nextUseSecondary,
+          }).length > 0;
+        const nextMatchStatus: UnifiedRow['matchStatus'] = r.assignment
+          ? hasTarget
+            ? 'matched_with_email'
+            : 'matched_no_email'
+          : 'sheet_only';
+        return {
+          ...r,
+          usePrimaryEmail: nextUsePrimary,
+          useSecondaryEmail: nextUseSecondary,
+          matchStatus: nextMatchStatus,
+          selected: !hasTarget
+            ? false
+            : r.sendStatus === 'sent'
+            ? false
+            : r.matchStatus === 'matched_no_email' && Boolean(r.assignment)
+            ? true
+            : r.selected,
+        };
+      })
+    );
+  };
+
+  const applyEmailTargetMode = (mode: EmailTargetMode) => {
+    setEmailTargetMode(mode);
+    setRows((prev) =>
+      prev.map((r) => {
+        const { primary, secondary } = getRowAvailableEmails(r.colleague);
+        const nextUsePrimary = mode !== 'secondary' && Boolean(primary);
+        const nextUseSecondary = mode !== 'primary' && Boolean(secondary);
+        const hasTarget =
+          getRowTargetEmails({
+            colleague: r.colleague,
+            usePrimaryEmail: nextUsePrimary,
+            useSecondaryEmail: nextUseSecondary,
+          }).length > 0;
+        const nextMatchStatus: UnifiedRow['matchStatus'] = r.assignment
+          ? hasTarget
+            ? 'matched_with_email'
+            : 'matched_no_email'
+          : 'sheet_only';
+        return {
+          ...r,
+          usePrimaryEmail: nextUsePrimary,
+          useSecondaryEmail: nextUseSecondary,
+          matchStatus: nextMatchStatus,
+          selected: !hasTarget
+            ? false
+            : r.sendStatus === 'sent'
+            ? false
+            : r.matchStatus === 'matched_no_email' && Boolean(r.assignment)
+            ? true
+            : r.selected,
+        };
+      })
     );
   };
 
@@ -655,6 +778,7 @@ export default function App() {
         row.colleague?.firstName,
         row.colleague?.rank,
         row.colleague?.email,
+        row.colleague?.secondaryEmail,
         row.assignment?.lastName,
         row.assignment?.firstNameAbbrev,
         row.assignment?.dutyLocation,
@@ -680,11 +804,7 @@ export default function App() {
   const visibleSelectedReadyRows = useMemo(
     () =>
       filteredRows.filter(
-        (r) =>
-          r.selected &&
-          r.assignment &&
-          r.colleague?.email &&
-          r.colleague.email.includes('@')
+        (r) => r.selected && r.assignment && getRowTargetEmails(r).length > 0
       ),
     [filteredRows]
   );
@@ -794,7 +914,7 @@ export default function App() {
           : nextHours,
     };
 
-    const hasValidEmail = Boolean(row.colleague?.email && row.colleague.email.includes('@'));
+    const hasValidEmail = getRowTargetEmails(row).length > 0;
     setRows((prev) =>
       prev.map((r) => {
         if (r.rowKey !== row.rowKey) return r;
@@ -875,7 +995,8 @@ export default function App() {
     let failCount = 0;
 
     for (const target of targetRows) {
-      const toEmail = target.colleague?.email;
+      const targetEmails = getRowTargetEmails(target);
+      const toEmail = targetEmails.join(', ');
       const entry = toMatchedEntry(target);
       if (!toEmail || !entry) continue;
 
@@ -948,7 +1069,10 @@ export default function App() {
     [rows]
   );
   const withEmailTotal = useMemo(
-    () => colleagues.filter((c) => c.email && c.email.includes('@')).length,
+    () =>
+      colleagues.filter(
+        (c) => isValidEmailAddress(c.email) || isValidEmailAddress(c.secondaryEmail)
+      ).length,
     [colleagues]
   );
 
@@ -1389,24 +1513,50 @@ export default function App() {
               </div>
             </div>
 
-            {visibleSelectableReadyRows.length > 0 && (
-              <div className="flex items-center gap-2 text-xs">
-                <button
-                  type="button"
-                  onClick={selectAllReady}
-                  className="rounded border border-slate-300 bg-white px-2.5 py-1.5 font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
-                >
-                  Επιλογή όλων στην καρτέλα ({visibleSelectableReadyRows.length})
-                </button>
-                <button
-                  type="button"
-                  onClick={clearSelection}
-                  className="rounded border border-slate-300 bg-white px-2.5 py-1.5 font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
-                >
-                  Καθαρισμός
-                </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center gap-1 rounded-md border border-slate-200 bg-slate-100 p-1 text-xs">
+                <span className="px-1.5 text-[11px] font-medium text-slate-500">Email:</span>
+                {(
+                  [
+                    { id: 'both', label: '1ο & 2ο' },
+                    { id: 'primary', label: 'Μόνο 1ο' },
+                    { id: 'secondary', label: 'Μόνο 2ο' },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => applyEmailTargetMode(opt.id)}
+                    className={`rounded px-2 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                      emailTargetMode === opt.id
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
               </div>
-            )}
+
+              {visibleSelectableReadyRows.length > 0 && (
+                <>
+                  <button
+                    type="button"
+                    onClick={selectAllReady}
+                    className="rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
+                  >
+                    Επιλογή όλων στην καρτέλα ({visibleSelectableReadyRows.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={clearSelection}
+                    className="rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
+                  >
+                    Καθαρισμός
+                  </button>
+                </>
+              )}
+            </div>
           </div>
 
           <div className="overflow-x-auto">
@@ -1432,7 +1582,7 @@ export default function App() {
                   <th className="px-3 py-2.5 font-mono">Α/Α</th>
                   <th className="px-3 py-2.5">Βαθμός</th>
                   <th className="px-3 py-2.5">Επώνυμο & Όνομα</th>
-                  <th className="px-3 py-2.5">Email</th>
+                  <th className="px-3 py-2.5">Email (1ο / 2ο)</th>
                   <th className="px-3 py-2.5">Κείμενο Αποστολής</th>
                   <th className="px-3 py-2.5">Κατάσταση</th>
                   <th className="px-4 py-2.5 text-right">Αποστολή Email</th>
@@ -1440,9 +1590,12 @@ export default function App() {
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {filteredRows.map((row, idx) => {
-                  const hasValidEmail = Boolean(
-                    row.colleague?.email && row.colleague.email.includes('@')
-                  );
+                  const rawPrimary = (row.colleague?.email || '').trim();
+                  const rawSecondary = (row.colleague?.secondaryEmail || '').trim();
+                  const { primary: primaryEmail, secondary: secondaryEmail } =
+                    getRowAvailableEmails(row.colleague);
+                  const targetEmails = getRowTargetEmails(row);
+                  const hasValidEmail = targetEmails.length > 0;
                   const canSelect = Boolean(row.assignment && hasValidEmail);
                   const entry = toMatchedEntry(row);
                   const renderedEmail =
@@ -1486,8 +1639,93 @@ export default function App() {
                         )}
                       </td>
                       <td className="px-3 py-2.5 font-mono">
-                        {row.colleague?.email ? (
-                          <span className="text-slate-900">{row.colleague.email}</span>
+                        {primaryEmail && secondaryEmail ? (
+                          <div className="space-y-1">
+                            <label className="flex cursor-pointer items-center gap-1.5">
+                              <input
+                                type="checkbox"
+                                checked={row.usePrimaryEmail}
+                                onChange={() => toggleRowEmailSlot(row.rowKey, 'primary')}
+                                className="h-3.5 w-3.5 rounded border-slate-300 text-blue-800 focus:ring-blue-800"
+                              />
+                              <span
+                                className={
+                                  row.usePrimaryEmail
+                                    ? 'text-slate-900'
+                                    : 'text-slate-400 line-through'
+                                }
+                              >
+                                {primaryEmail}
+                              </span>
+                              <span className="font-sans text-[10px] text-slate-400">1ο</span>
+                            </label>
+                            <label className="flex cursor-pointer items-center gap-1.5">
+                              <input
+                                type="checkbox"
+                                checked={row.useSecondaryEmail}
+                                onChange={() => toggleRowEmailSlot(row.rowKey, 'secondary')}
+                                className="h-3.5 w-3.5 rounded border-slate-300 text-blue-800 focus:ring-blue-800"
+                              />
+                              <span
+                                className={
+                                  row.useSecondaryEmail
+                                    ? 'text-slate-900'
+                                    : 'text-slate-400 line-through'
+                                }
+                              >
+                                {secondaryEmail}
+                              </span>
+                              <span className="font-sans text-[10px] text-slate-400">2ο</span>
+                            </label>
+                          </div>
+                        ) : rawPrimary || rawSecondary ? (
+                          <div className="space-y-0.5">
+                            {rawPrimary && (
+                              <div className="flex items-center gap-1.5">
+                                {primaryEmail ? (
+                                  <span
+                                    className={
+                                      row.usePrimaryEmail
+                                        ? 'text-slate-900'
+                                        : 'text-slate-400 line-through'
+                                    }
+                                  >
+                                    {primaryEmail}
+                                  </span>
+                                ) : (
+                                  <span className="text-amber-700">
+                                    {rawPrimary}{' '}
+                                    <span className="font-sans text-[10px]">(1ο · χωρίς @)</span>
+                                  </span>
+                                )}
+                              </div>
+                            )}
+                            {rawSecondary && (
+                              <div className="flex items-center gap-1.5">
+                                {secondaryEmail ? (
+                                  <>
+                                    <span
+                                      className={
+                                        row.useSecondaryEmail
+                                          ? 'text-slate-900'
+                                          : 'text-slate-400 line-through'
+                                      }
+                                    >
+                                      {secondaryEmail}
+                                    </span>
+                                    <span className="font-sans text-[10px] text-slate-400">
+                                      (2ο)
+                                    </span>
+                                  </>
+                                ) : (
+                                  <span className="text-amber-700">
+                                    {rawSecondary}{' '}
+                                    <span className="font-sans text-[10px]">(2ο · χωρίς @)</span>
+                                  </span>
+                                )}
+                              </div>
+                            )}
+                          </div>
                         ) : (
                           <span className="font-sans text-slate-400">—</span>
                         )}
@@ -1823,6 +2061,27 @@ export default function App() {
         roster={effectiveRoster}
         template={emailTemplate}
         canSend={!isSendingEmails}
+        usePrimaryEmail={
+          previewEntry
+            ? rows.find((r) => r.assignment?.id === previewEntry.assignment.id)
+                ?.usePrimaryEmail ?? true
+            : true
+        }
+        useSecondaryEmail={
+          previewEntry
+            ? rows.find((r) => r.assignment?.id === previewEntry.assignment.id)
+                ?.useSecondaryEmail ?? true
+            : true
+        }
+        onToggleEmailSlot={(slot) => {
+          if (!previewEntry) return;
+          const matchingRow = rows.find(
+            (r) => r.assignment?.id === previewEntry.assignment.id
+          );
+          if (matchingRow) {
+            toggleRowEmailSlot(matchingRow.rowKey, slot);
+          }
+        }}
         onClose={() => setPreviewEntry(null)}
         onSaveCustomText={saveCustomEmailForAssignment}
         onSendSingle={(updatedEntry) => {
