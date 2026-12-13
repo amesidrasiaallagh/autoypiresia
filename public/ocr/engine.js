@@ -175,9 +175,13 @@
       const k = comps[c], cw = k.x1 - k.x0, ch = k.y1 - k.y0;
       if (cw <= FRAME_W && ch <= FRAME_H) continue;
       k.frame = true;
+      const touchesEdge = k.x0 <= 6 || k.x1 >= w - 6 || k.y0 <= 6 || k.y1 >= h - 6;
       const pageBorder =
         (cw > w * 0.97 && ch > h * 0.97) ||
-        ((k.x0 <= 4 || k.x1 >= w - 4) && cw > w * 0.96 && ch > h * 0.92); // σκιά/περίγραμμα άκρης σάρωσης, όχι κουτί του εντύπου
+        (touchesEdge &&
+          ((cw > w * 0.65 && ch > h * 0.85) ||
+            (cw > w * 0.94 && ch > h * 0.55) ||
+            (ch > h * 0.94 && cw > w * 0.55))); // σκιά/περίγραμμα άκρης σάρωσης, όχι κουτί του εντύπου
       if (cw > w * 0.15 && ch > 50 && !pageBorder) boxes.push({ x0: k.x0, y0: k.y0, x1: k.x1, y1: k.y1 });
       else if (!pageBorder && cw <= w * 0.15 && ch > h * 0.08 && cw < 40 && k.x0 > 18 && k.x1 < w - 18) vLines.push(k);
       // οριζόντιες διαδρομές

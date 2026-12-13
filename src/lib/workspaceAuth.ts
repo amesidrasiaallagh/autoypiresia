@@ -83,7 +83,7 @@ async function ensureGisLoaded(): Promise<void> {
       const poll = () => {
         if (window.google?.accounts?.oauth2) {
           resolve();
-        } else if (Date.now() - started > 8000) {
+        } else if (Date.now() - started > 20000) {
           reject(new Error('Αδυναμία φόρτωσης της υπηρεσίας σύνδεσης Google (GIS).'));
         } else {
           setTimeout(poll, 100);

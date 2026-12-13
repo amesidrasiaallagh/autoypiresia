@@ -97,7 +97,7 @@ const LIVE_SHEET_URL_STORAGE_KEY = 'ypiresia_live_sheet_url_v1';
 const DEFAULT_LIVE_SHEET_URL =
   'https://docs.google.com/spreadsheets/d/1DFnSLos0rCEHqeQZ8q9x__th1pv1MBFAAZr7_9rDGPI/edit?gid=0#gid=0';
 const TEMPLATE_STORAGE_KEY = 'ypiresia_email_template_v2';
-const PDF_CACHE_STORAGE_KEY = 'ypiresia_pdf_cache_v10';
+const PDF_CACHE_STORAGE_KEY = 'ypiresia_pdf_cache_v11';
 const SHIFT_HOURS_PRESETS = ['05:30-13:00', '13:00-21:00', '21:00-05:30'] as const;
 
 function normalizeGreekUpper(text: string): string {
@@ -328,9 +328,17 @@ export default function App() {
   });
   const [previewEntry, setPreviewEntry] = useState<MatchedRosterEntry | null>(null);
   const [isSendingEmails, setIsSendingEmails] = useState<boolean>(false);
-  const [sendFeedback, setSendFeedback] = useState<string | null>(null);
+  const [sendFeedback, setSendFeedback] = useState<{
+    text: string;
+    isError?: boolean;
+  } | null>(null);
+
+  const colleaguesRef = useRef<SheetColleague[]>(colleagues);
+  const editedAssignmentsRef = useRef<Map<string, RosterAssignment>>(new Map());
+  const prevParsedRosterRef = useRef<ParsedRoster | null>(null);
 
   useEffect(() => {
+    colleaguesRef.current = colleagues;
     try {
       localStorage.setItem(COLLEAGUES_STORAGE_KEY, JSON.stringify(colleagues));
     } catch {
@@ -403,7 +411,11 @@ export default function App() {
       }
 
       if (Array.isArray(loadedColleagues)) {
-        setColleagues(loadedColleagues);
+        const hasColleaguesChanged =
+          JSON.stringify(loadedColleagues) !== JSON.stringify(colleaguesRef.current);
+        if (hasColleaguesChanged) {
+          setColleagues(loadedColleagues);
+        }
         const now = new Date();
         const hh = String(now.getHours()).padStart(2, '0');
         const mm = String(now.getMinutes()).padStart(2, '0');
@@ -421,9 +433,9 @@ export default function App() {
         }
 
         if (!options.silent) {
-          setSendFeedback(
-            `Συγχρονίστηκαν ${loadedColleagues.length} συνάδελφοι από το Google Sheet.`
-          );
+          setSendFeedback({
+            text: `Συγχρονίστηκαν ${loadedColleagues.length} συνάδελφοι από το Google Sheet.`,
+          });
         }
       }
     } catch (err: unknown) {
@@ -488,6 +500,12 @@ export default function App() {
 
   // Build unified vertical colleague list strictly from Excel/Google Sheet colleagues
   useEffect(() => {
+    const rosterChanged = prevParsedRosterRef.current !== parsedRoster;
+    prevParsedRosterRef.current = parsedRoster;
+    if (rosterChanged) {
+      editedAssignmentsRef.current.clear();
+    }
+
     const assignments = parsedRoster?.assignments || [];
     const matchedAssignmentBySheetRow = new Map<number, RosterAssignment>();
 
@@ -503,10 +521,17 @@ export default function App() {
       const nextRows: UnifiedRow[] = [];
 
       for (const colleague of colleagues) {
-        const assignment = matchedAssignmentBySheetRow.get(colleague.rowIndex) || null;
-        const { primary, secondary } = getRowAvailableEmails(colleague);
         const rowKey = `sheet-${colleague.rowIndex}`;
         const prevRow = prevStateMap.get(rowKey);
+        const editedAssignment = !rosterChanged
+          ? editedAssignmentsRef.current.get(rowKey)
+          : undefined;
+        const assignment =
+          editedAssignment ||
+          (!rosterChanged && prevRow?.assignment?.id.startsWith('manual-')
+            ? prevRow.assignment
+            : matchedAssignmentBySheetRow.get(colleague.rowIndex) || null);
+        const { primary, secondary } = getRowAvailableEmails(colleague);
 
         const prevPrimary = prevRow?.colleague?.email?.trim() || '';
         const prevSecondary = prevRow?.colleague?.secondaryEmail?.trim() || '';
@@ -529,22 +554,34 @@ export default function App() {
         }
 
         const autoSelected = Boolean(assignment && hasTargetEmail);
+        const preservedStatus: UnifiedRow['sendStatus'] = rosterChanged
+          ? 'idle'
+          : prevRow?.sendStatus === 'sent' ||
+            prevRow?.sendStatus === 'error' ||
+            prevRow?.sendStatus === 'sending'
+          ? prevRow.sendStatus
+          : 'idle';
+
         nextRows.push({
           rowKey,
           colleague,
           assignment,
           matchStatus,
           selected:
-            prevRow && prevRow.sendStatus === 'sent'
+            preservedStatus === 'sent'
               ? false
               : !hasTargetEmail
               ? false
-              : prevRow && prevRow.assignment?.id === assignment?.id && prevRow.matchStatus === 'matched_with_email'
+              : !rosterChanged &&
+                prevRow &&
+                prevRow.assignment?.id === assignment?.id &&
+                prevRow.matchStatus === 'matched_with_email'
               ? prevRow.selected
               : autoSelected,
           usePrimaryEmail,
           useSecondaryEmail,
-          sendStatus: prevRow?.sendStatus === 'sent' ? 'sent' : 'idle',
+          sendStatus: preservedStatus,
+          sendError: preservedStatus === 'error' ? prevRow?.sendError : undefined,
         });
       }
 
@@ -837,12 +874,14 @@ export default function App() {
         if (r.rowKey !== rowKey || !r.assignment) return r;
         const nextShiftHours =
           clean === globalHours && r.assignment.shiftHours === undefined ? undefined : clean;
+        const nextAssignment: RosterAssignment = {
+          ...r.assignment,
+          shiftHours: nextShiftHours,
+        };
+        editedAssignmentsRef.current.set(rowKey, nextAssignment);
         return {
           ...r,
-          assignment: {
-            ...r.assignment,
-            shiftHours: nextShiftHours,
-          },
+          assignment: nextAssignment,
         };
       })
     );
@@ -915,6 +954,7 @@ export default function App() {
     };
 
     const hasValidEmail = getRowTargetEmails(row).length > 0;
+    editedAssignmentsRef.current.set(row.rowKey, updatedAssignment);
     setRows((prev) =>
       prev.map((r) => {
         if (r.rowKey !== row.rowKey) return r;
@@ -943,18 +983,19 @@ export default function App() {
     const cleanSubj = customSubject.trim();
     const cleanBody = customBody.trim();
     setRows((prev) =>
-      prev.map((r) =>
-        r.assignment?.id === assignmentId
-          ? {
-              ...r,
-              assignment: {
-                ...r.assignment,
-                customSubject: cleanSubj || undefined,
-                customBody: cleanBody || undefined,
-              },
-            }
-          : r
-      )
+      prev.map((r) => {
+        if (r.assignment?.id !== assignmentId) return r;
+        const nextAssignment: RosterAssignment = {
+          ...r.assignment,
+          customSubject: cleanSubj || undefined,
+          customBody: cleanBody || undefined,
+        };
+        editedAssignmentsRef.current.set(r.rowKey, nextAssignment);
+        return {
+          ...r,
+          assignment: nextAssignment,
+        };
+      })
     );
     setPreviewEntry((prev) =>
       prev && prev.assignment.id === assignmentId
@@ -976,8 +1017,12 @@ export default function App() {
     setIsSendingEmails(true);
     setSendFeedback(null);
 
-    let token = accessToken || getAccessToken();
+    // Always validate token expiration via getAccessToken() rather than trusting stale React state
+    let token = getAccessToken();
     if (!token) {
+      if (accessToken) {
+        setAccessToken(null);
+      }
       try {
         const result = await googleSignIn();
         token = result.accessToken;
@@ -991,14 +1036,22 @@ export default function App() {
       }
     }
 
+    const waitMs = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
     let successCount = 0;
     let failCount = 0;
+    let lastErrorMsg = '';
+    let refreshedSessionOnce = false;
 
-    for (const target of targetRows) {
+    for (let idx = 0; idx < targetRows.length; idx++) {
+      const target = targetRows[idx];
       const targetEmails = getRowTargetEmails(target);
       const toEmail = targetEmails.join(', ');
       const entry = toMatchedEntry(target);
       if (!toEmail || !entry) continue;
+
+      if (idx > 0) {
+        await waitMs(120);
+      }
 
       setRows((prev) =>
         prev.map((r) =>
@@ -1008,34 +1061,74 @@ export default function App() {
         )
       );
 
-      try {
-        const { subject, body } = renderEmailForEntry(
-          emailTemplate,
-          effectiveRoster,
-          entry
-        );
-        await sendGmailMessage(token, toEmail, subject, body);
+      const { subject, body } = renderEmailForEntry(
+        emailTemplate,
+        effectiveRoster,
+        entry
+      );
+
+      let sentOk = false;
+      let errMsg = '';
+      let sessionFatal = false;
+
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          await sendGmailMessage(token, toEmail, subject, body);
+          sentOk = true;
+          break;
+        } catch (err: unknown) {
+          errMsg = err instanceof Error ? err.message : 'Σφάλμα αποστολής';
+          if (errMsg.includes('συνεδρία')) {
+            if (!refreshedSessionOnce) {
+              refreshedSessionOnce = true;
+              clearAccessToken();
+              setAccessToken(null);
+              try {
+                const refreshed = await googleSignIn();
+                token = refreshed.accessToken;
+                setAccessToken(token);
+                continue;
+              } catch (reauthErr: unknown) {
+                errMsg =
+                  reauthErr instanceof Error
+                    ? reauthErr.message
+                    : 'Η συνεδρία Google έληξε. Συνδεθείτε ξανά.';
+                sessionFatal = true;
+                break;
+              }
+            }
+            clearAccessToken();
+            setAccessToken(null);
+            sessionFatal = true;
+            break;
+          }
+          if (attempt === 0) {
+            await waitMs(600);
+          }
+        }
+      }
+
+      if (sentOk) {
         successCount += 1;
         setRows((prev) =>
           prev.map((r) =>
             r.rowKey === target.rowKey
-              ? { ...r, sendStatus: 'sent', selected: false }
+              ? { ...r, sendStatus: 'sent', selected: false, sendError: undefined }
               : r
           )
         );
-      } catch (err: unknown) {
+      } else {
         failCount += 1;
-        const msg = err instanceof Error ? err.message : 'Σφάλμα αποστολής';
+        lastErrorMsg = errMsg;
         setRows((prev) =>
           prev.map((r) =>
             r.rowKey === target.rowKey
-              ? { ...r, sendStatus: 'error', sendError: msg }
+              ? { ...r, sendStatus: 'error', sendError: errMsg }
               : r
           )
         );
-        if (msg.includes('συνεδρία')) {
-          clearAccessToken();
-          setAccessToken(null);
+        if (sessionFatal) {
+          setAuthError(errMsg);
           break;
         }
       }
@@ -1045,8 +1138,15 @@ export default function App() {
     setPreviewEntry(null);
     setSendFeedback(
       failCount === 0
-        ? `Εστάλησαν επιτυχώς ${successCount} email μέσω Gmail για την ημερομηνία ${effectiveRoster.date}.`
-        : `Ολοκληρώθηκε με ${successCount} επιτυχίες και ${failCount} σφάλματα.`
+        ? {
+            text: `Εστάλησαν επιτυχώς ${successCount} email μέσω Gmail για την ημερομηνία ${effectiveRoster.date}.`,
+          }
+        : {
+            isError: true,
+            text: `Ολοκληρώθηκε με ${successCount} επιτυχίες και ${failCount} σφάλματα${
+              lastErrorMsg ? ` (${lastErrorMsg})` : ''
+            }.`,
+          }
     );
   };
 
@@ -1435,10 +1535,20 @@ export default function App() {
           )}
 
           {sendFeedback && (
-            <div className="flex items-center justify-between border-b border-emerald-200 bg-emerald-50 px-5 py-3 text-xs text-emerald-900">
+            <div
+              className={`flex items-center justify-between border-b px-5 py-3 text-xs ${
+                sendFeedback.isError
+                  ? 'border-red-200 bg-red-50 text-red-900'
+                  : 'border-emerald-200 bg-emerald-50 text-emerald-900'
+              }`}
+            >
               <div className="flex items-center gap-2 font-medium">
-                <CheckCircle2 className="h-4 w-4 text-emerald-700" />
-                <span>{sendFeedback}</span>
+                {sendFeedback.isError ? (
+                  <AlertCircle className="h-4 w-4 shrink-0 text-red-700" />
+                ) : (
+                  <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-700" />
+                )}
+                <span>{sendFeedback.text}</span>
               </div>
               <button
                 type="button"
