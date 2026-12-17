@@ -37,13 +37,14 @@ import {
 import { EmailPreviewModal } from './components/EmailPreviewModal';
 import { OcrProgress, parseRosterPdfWithOcr } from './lib/pdfRosterOcr';
 
-type ListFilter = 'all' | 'external' | 'internal' | 'rest' | 'not_found';
+type ListFilter = 'all' | 'external' | 'internal' | 'rest' | 'leaves_other' | 'not_found';
 
 const LIST_FILTER_LABELS: Record<ListFilter, string> = {
   all: 'Όλοι',
   external: 'Εξωτερική Υπηρεσία',
   internal: 'Εσωτερική Υπηρεσία',
   rest: 'Ημερήσια Ανάπαυση',
+  leaves_other: 'Άδειες & Λοιποί',
   not_found: 'Δεν βρέθηκαν',
 };
 
@@ -132,10 +133,36 @@ function isExternalAssignment(assignment: RosterAssignment | null): boolean {
   );
 }
 
-function isInternalAssignment(assignment: RosterAssignment | null): boolean {
+function isLeavesOtherAssignment(assignment: RosterAssignment | null): boolean {
   if (!assignment) return false;
   if (isDailyRestAssignment(assignment) || isExternalAssignment(assignment)) return false;
-  return assignment.dutyType !== 'leave';
+  if (assignment.dutyType === 'leave' || assignment.dutyType === 'detail') return true;
+  const norm = normalizeGreekUpper(assignment.dutyCategory);
+  return (
+    norm.includes('ΑΔΕΙΑ') ||
+    norm.includes('ΕΛΕΥΘ') ||
+    norm.includes('ΑΣΘΕΝ') ||
+    norm.includes('ΔΙΑΘΕΣ') ||
+    norm.includes('ΔΙΑΓΡΑΦ') ||
+    norm.includes('ΔΙΚΑΣΤ') ||
+    norm.includes('ΣΕΜΙΝΑΡ') ||
+    norm.includes('ΕΚΠΑΙΔ') ||
+    norm.includes('ΕΞΕΤΑΣ') ||
+    norm.includes('ΑΠΟΣΠΑΣ') ||
+    norm.includes('ΜΕΤΑΚΙΝ')
+  );
+}
+
+function isInternalAssignment(assignment: RosterAssignment | null): boolean {
+  if (!assignment) return false;
+  if (
+    isDailyRestAssignment(assignment) ||
+    isExternalAssignment(assignment) ||
+    isLeavesOtherAssignment(assignment)
+  ) {
+    return false;
+  }
+  return true;
 }
 
 function inferDutyTypeFromCategory(category: string): RosterAssignment['dutyType'] {
@@ -807,6 +834,7 @@ export default function App() {
       if (listFilter === 'external' && !isExternalAssignment(row.assignment)) return false;
       if (listFilter === 'internal' && !isInternalAssignment(row.assignment)) return false;
       if (listFilter === 'rest' && !isDailyRestAssignment(row.assignment)) return false;
+      if (listFilter === 'leaves_other' && !isLeavesOtherAssignment(row.assignment)) return false;
       if (listFilter === 'not_found' && Boolean(row.assignment)) return false;
 
       if (!q) return true;
@@ -823,6 +851,8 @@ export default function App() {
         row.assignment?.callsign,
         row.assignment?.vehicle,
         row.assignment?.shiftHours,
+        row.assignment?.customSubject,
+        row.assignment?.customBody,
       ];
       return fields.some((f) => (f || '').toUpperCase().includes(q));
     });
@@ -1163,6 +1193,10 @@ export default function App() {
     () => rows.filter((r) => isDailyRestAssignment(r.assignment)).length,
     [rows]
   );
+  const leavesOtherCount = useMemo(
+    () => rows.filter((r) => isLeavesOtherAssignment(r.assignment)).length,
+    [rows]
+  );
   const notFoundCount = useMemo(() => rows.filter((r) => !r.assignment).length, [rows]);
   const readyCount = useMemo(
     () => rows.filter((r) => r.matchStatus === 'matched_with_email').length,
@@ -1440,7 +1474,7 @@ export default function App() {
                 Συνάδελφοι ({rows.length})
               </h1>
               <p className="text-xs text-slate-500">
-                Στο PDF: {inPdfCount} · Εξωτερική: {externalCount} · Εσωτερική: {internalCount} · Ανάπαυση: {restCount} · Δεν βρέθηκαν: {notFoundCount} · Έτοιμοι με email: {readyCount}
+                Στο PDF: {inPdfCount} · Εξωτερική: {externalCount} · Εσωτερική: {internalCount} · Ανάπαυση: {restCount} · Άδειες & Λοιποί: {leavesOtherCount} · Δεν βρέθηκαν: {notFoundCount} · Έτοιμοι με email: {readyCount}
                 {lastSyncedTime ? ` · Συγχρονισμός: ${lastSyncedTime}` : ''}
               </p>
             </div>
@@ -1610,6 +1644,17 @@ export default function App() {
                   }`}
                 >
                   Ημερήσια Ανάπαυση ({restCount})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setListFilter('leaves_other')}
+                  className={`rounded px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                    listFilter === 'leaves_other'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600'
+                  }`}
+                >
+                  Άδειες & Λοιποί ({leavesOtherCount})
                 </button>
                 <button
                   type="button"
@@ -1994,6 +2039,17 @@ export default function App() {
                                 .filter(Boolean)
                                 .join(' · ')}
                             </div>
+                            {(row.assignment.customSubject || row.assignment.customBody) &&
+                              renderedEmail && (
+                                <div className="mt-1 rounded border border-blue-200 bg-blue-50/50 px-2.5 py-1.5 text-[11px] text-slate-800">
+                                  <div className="font-semibold text-blue-950">
+                                    Θέμα: {renderedEmail.subject}
+                                  </div>
+                                  <div className="mt-0.5 max-h-36 overflow-y-auto whitespace-pre-line break-words leading-snug text-slate-700">
+                                    {renderedEmail.body}
+                                  </div>
+                                </div>
+                              )}
                             {editingHoursRowKey === row.rowKey ? (
                               <div className="mt-1 flex flex-wrap items-center gap-1 rounded border border-blue-200 bg-blue-50/50 p-1.5">
                                 <input
